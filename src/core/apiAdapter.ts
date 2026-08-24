@@ -135,6 +135,14 @@ async function handleStreamingCommand<T>(
     // dispatched. This flag suppresses the post-completion noise.
     let settled = false;
 
+    // Application-level liveness beacon. The backend uses its absence to
+    // tell a FROZEN tab apart from a slow tool run: protocol pings can't
+    // (the browser answers those without running any JS), but a frozen
+    // tab stops its JS timers, so this stream going quiet is the signal.
+    // Background tabs throttle timers to about once a minute; the backend
+    // only reacts after a much longer silence than that.
+    let heartbeatTimer: number | null = null;
+
     ws.onopen = () => {
       const request = {
         command_type: command.replace("_claude_code", ""),
@@ -146,6 +154,13 @@ async function handleStreamingCommand<T>(
         extra: params?.extra ?? {},
       };
       ws.send(JSON.stringify(request));
+      heartbeatTimer = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({ type: "heartbeat", session_id: clientSessionId }),
+          );
+        }
+      }, 20_000);
     };
 
     const dispatch = (name: string, detail: unknown, sid?: string) => {
@@ -203,6 +218,10 @@ async function handleStreamingCommand<T>(
     };
 
     ws.onclose = (event) => {
+      if (heartbeatTimer !== null) {
+        window.clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
       liveSessionSockets.delete(clientSessionId);
       if (settled) return;
       // 1000/1001 are clean closes; anything else is an unexpected drop and

@@ -17,9 +17,11 @@ type RunProjectTestsResult =
     }
   | { ok: false; error: string };
 
-/** Generous client-side ceiling over the backend's own per-step
- *  timeouts (venv 120s + pip 300s + pytest 300s worst case). */
-const FETCH_TIMEOUT_MS = 360_000;
+/** Client-side ceiling ABOVE the backend's summed per-step worst case
+ *  (venv 120s + pip 300s + pytest 300s = 720s). The old 360s value sat
+ *  BELOW it, so on a slow machine the browser aborted runs the backend
+ *  considered perfectly healthy. */
+const FETCH_TIMEOUT_MS = 780_000;
 
 /**
  * Client tool handler for `run_project_tests`: posts the CURRENT

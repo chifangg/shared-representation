@@ -50,11 +50,24 @@ pub struct AppState {
     // In-flight client tool calls awaiting a `tool_result_from_ui` reply
     // from the frontend. Keyed by the server-generated `tool_call_id`
     // (not the MCP tool_use_id, which we don't see at dispatch time).
+    // The value carries the owning session ID so a WebSocket disconnect
+    // can fail that session's in-flight calls immediately instead of
+    // leaving them to time out.
     pub pending_client_tools: Arc<
         Mutex<
-            std::collections::HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>,
+            std::collections::HashMap<
+                String,
+                (String, tokio::sync::oneshot::Sender<serde_json::Value>),
+            >,
         >,
     >,
+    // Last application-level heartbeat per session, sent by the frontend
+    // on a JS timer. Protocol-level ping/pong can't detect a FROZEN tab
+    // (the browser answers pongs without running any JS), but a frozen
+    // tab stops its timers, so a stale entry here means the page cannot
+    // service client tools right now.
+    pub last_heartbeat:
+        Arc<Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     // The loopback URL the tool-bridge should POST to. Derived from the
     // `host:port` passed to `create_web_server`.
     pub self_url: String,
@@ -131,6 +144,7 @@ pub async fn create_web_server(
         tools,
         active_bridge_secrets: Arc::new(Mutex::new(std::collections::HashMap::new())),
         pending_client_tools: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        last_heartbeat: Arc::new(Mutex::new(std::collections::HashMap::new())),
         self_url,
     };
 

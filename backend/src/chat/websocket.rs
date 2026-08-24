@@ -73,6 +73,13 @@ async fn claude_websocket_handler(socket: WebSocket, state: AppState, cookie_id:
         );
     });
 
+    // Client session IDs this connection mirrored into `active_sessions`
+    // (see below). Tracked so the disconnect cleanup can remove them and
+    // fail their in-flight client tools; before this, mirrored entries
+    // outlived the socket and every send after disconnect just logged
+    // "Failed to send message" forever.
+    let mut mirrored: std::collections::HashSet<String> = Default::default();
+
     // Handle incoming messages from WebSocket
     println!("[TRACE] Starting to listen for WebSocket messages");
     while let Some(msg) = receiver.next().await {
@@ -85,9 +92,22 @@ async fn claude_websocket_handler(socket: WebSocket, state: AppState, cookie_id:
                 //    tool that the backend is currently awaiting.
                 // We peek at the `type` field first to decide.
                 if let Ok(generic) = serde_json::from_str::<serde_json::Value>(&text) {
-                    if generic.get("type").and_then(|v| v.as_str())
-                        == Some("tool_result_from_ui")
-                    {
+                    let msg_type = generic.get("type").and_then(|v| v.as_str());
+                    // Liveness beacon from the page's JS timer. Recording it
+                    // under both the payload's session ID and the connection
+                    // ID covers whichever key a client-tool dispatch waits on.
+                    if msg_type == Some("heartbeat") {
+                        let now = std::time::Instant::now();
+                        let mut hb = state.last_heartbeat.lock().await;
+                        if let Some(sid) =
+                            generic.get("session_id").and_then(|v| v.as_str())
+                        {
+                            hb.insert(sid.to_string(), now);
+                        }
+                        hb.insert(session_id.clone(), now);
+                        continue;
+                    }
+                    if msg_type == Some("tool_result_from_ui") {
                         let id = generic
                             .get("tool_call_id")
                             .and_then(|v| v.as_str())
@@ -100,7 +120,7 @@ async fn claude_websocket_handler(socket: WebSocket, state: AppState, cookie_id:
                             .await
                             .remove(&id);
                         match tx_opt {
-                            Some(tx) => {
+                            Some((_owner, tx)) => {
                                 let _ = tx.send(content);
                             }
                             None => println!(
@@ -141,6 +161,7 @@ async fn claude_websocket_handler(socket: WebSocket, state: AppState, cookie_id:
                         // can route events when the executor uses that ID.
                         if let Some(ref cid) = client_session_id {
                             if cid != &session_id {
+                                mirrored.insert(cid.clone());
                                 let tx_opt = state_clone
                                     .active_sessions
                                     .lock()
@@ -364,15 +385,33 @@ async fn claude_websocket_handler(socket: WebSocket, state: AppState, cookie_id:
 
     println!("[TRACE] WebSocket message loop ended");
 
-    // Clean up session
+    // Clean up session: the connection entry AND every client session ID
+    // mirrored onto it. Then fail this connection's in-flight client tool
+    // calls by dropping their senders — the dispatch side sees the closed
+    // oneshot and returns a clear "page disconnected" error immediately,
+    // instead of a wedged turn that times out minutes later.
     {
         let mut sessions = state.active_sessions.lock().await;
         sessions.remove(&session_id);
+        for cid in &mirrored {
+            sessions.remove(cid);
+        }
         println!(
             "[TRACE] Session {} removed from state - remaining sessions: {}",
             session_id,
             sessions.len()
         );
+    }
+    {
+        let mut pending = state.pending_client_tools.lock().await;
+        pending.retain(|_, (owner, _)| owner != &session_id && !mirrored.contains(owner));
+    }
+    {
+        let mut hb = state.last_heartbeat.lock().await;
+        hb.remove(&session_id);
+        for cid in &mirrored {
+            hb.remove(cid);
+        }
     }
 
     forward_task.abort();

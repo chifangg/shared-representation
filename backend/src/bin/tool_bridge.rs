@@ -45,11 +45,16 @@ async fn main() -> Result<()> {
     let cfg: Config =
         serde_json::from_slice(&cfg_bytes).context("parsing bridge config JSON")?;
 
-    // Short-timeout client — dispatch is local (loopback), so 30s is
-    // generous; it exists mainly to prevent a wedged upstream from
-    // keeping Claude hanging forever.
+    // Long-timeout client. This request BLOCKS for the whole duration of a
+    // client tool (the upstream holds it while the browser runs the tool),
+    // and a first test run legitimately takes minutes (venv + pip). The
+    // old 60s timeout fired during healthy runs: Claude saw the error and
+    // re-called the tool, which is how sessions wedged in a retry loop.
+    // The upstream enforces its own deadline (~840s) plus a heartbeat
+    // staleness check, so it always answers well before this fires; this
+    // timeout is only the last line against a fully wedged upstream.
     let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(900))
         .build()?;
 
     let stdin = tokio::io::stdin();

@@ -80,12 +80,12 @@ async fn dispatch_client_tool(
     input: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let tool_call_id = uuid::Uuid::new_v4().to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel::<serde_json::Value>();
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<serde_json::Value>();
     state
         .pending_client_tools
         .lock()
         .await
-        .insert(tool_call_id.clone(), tx);
+        .insert(tool_call_id.clone(), (session_id.to_string(), tx));
 
     send_to_session(
         state,
@@ -101,13 +101,63 @@ async fn dispatch_client_tool(
     )
     .await;
 
+    // Generous overall budget: a legitimate first test run builds a venv
+    // and pip-installs, whose backend worst case is ~720s. The old 120s
+    // default fired DURING healthy runs, Claude saw a timeout error and
+    // retried, and the browser ended up running the same tool twice.
     let timeout = std::time::Duration::from_secs(
         std::env::var("APP_CLIENT_TOOL_TIMEOUT_SECS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(120),
+            .unwrap_or(840),
     );
-    let outcome = tokio::time::timeout(timeout, rx).await;
+    // A frozen or hidden-and-frozen tab keeps the socket open but runs no
+    // JS, so the long budget alone would stall for 14 minutes. The
+    // frontend sends an application-level heartbeat every 20s (background
+    // tabs throttle timers to about once a minute, so the staleness bar
+    // must sit above that); once the page has been silent past the bar,
+    // fail fast with an error that tells the model NOT to retry.
+    const HEARTBEAT_STALE_SECS: u64 = 100;
+    let started = std::time::Instant::now();
+    let outcome: Result<serde_json::Value, String> = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), &mut rx).await {
+            Ok(Ok(value)) => break Ok(value),
+            Ok(Err(_)) => {
+                break Err(
+                    "the browser page disconnected before answering this tool call. \
+                     It cannot run until the user reloads the page. Do not retry; \
+                     tell the user to reload the page and re-open the project folder."
+                        .into(),
+                )
+            }
+            Err(_) => {
+                if started.elapsed() >= timeout {
+                    break Err(format!(
+                        "timed out after {}s waiting for the browser to run '{}'. \
+                         Do not retry; tell the user something is wrong with the page.",
+                        timeout.as_secs(),
+                        name
+                    ));
+                }
+                let stale = {
+                    let hb = state.last_heartbeat.lock().await;
+                    hb.get(session_id)
+                        .map(|t| t.elapsed().as_secs() >= HEARTBEAT_STALE_SECS)
+                };
+                // Only enforce when this session has heartbeated at least
+                // once: an older frontend build never sends them, and
+                // failing those sessions would be a false positive.
+                if stale == Some(true) {
+                    break Err(format!(
+                        "the browser tab looks frozen or minimized (no heartbeat for \
+                         {HEARTBEAT_STALE_SECS}s), so it cannot run '{name}'. Do not \
+                         retry; ask the user to bring the Chrome window to the front, \
+                         then ask again."
+                    ));
+                }
+            }
+        }
+    };
     // Always try to clear the pending entry on exit.
     state
         .pending_client_tools
@@ -115,13 +165,5 @@ async fn dispatch_client_tool(
         .await
         .remove(&tool_call_id);
 
-    match outcome {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(_)) => Err("frontend dropped the tool call before responding".into()),
-        Err(_) => Err(format!(
-            "timed out after {}s waiting for UI to respond to '{}'",
-            timeout.as_secs(),
-            name
-        )),
-    }
+    outcome
 }
