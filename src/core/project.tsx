@@ -407,6 +407,21 @@ export function useProject() {
 // Ignore rules live in projectIgnore.ts, shared with the folder-sync
 // picker without creating a project <-> folderSync import cycle.
 
+/** Replace unpaired UTF-16 surrogates with U+FFFD. JSZip's string
+ *  decoding can leave lone surrogates in binary files (icons, images);
+ *  `JSON.stringify` encodes them as escapes, and serde on the backend
+ *  rejects the whole body ("lone leading surrogate in hex escape"), so
+ *  ONE stray icon 400s every `run_project_tests` and diagram request
+ *  for the whole project. `File.text()` never produces them (it decodes
+ *  with replacement), but both paths sanitize so no future reader can
+ *  reintroduce the problem. */
+function sanitizeContent(s: string): string {
+  return s.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "�",
+  );
+}
+
 async function readFolderInput(
   files: FileList,
   onProgress?: (pct: number) => void,
@@ -426,7 +441,7 @@ async function readFolderInput(
         (f as File & { webkitRelativePath: string }).webkitRelativePath ||
         f.name,
       name: f.name,
-      content: text,
+      content: sanitizeContent(text),
       size: f.size,
     });
     onProgress?.(Math.round(((i + 1) / list.length) * 100));
@@ -449,7 +464,7 @@ async function readZipFile(
   const out: FileEntry[] = [];
   for (let i = 0; i < entries.length; i++) {
     const { path, fileObj } = entries[i];
-    const content = await fileObj.async("string");
+    const content = sanitizeContent(await fileObj.async("string"));
     out.push({
       path,
       name: path.split("/").pop() || path,
