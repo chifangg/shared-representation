@@ -86,6 +86,7 @@ export function clearSyncHandle(): void {
   rootHandle = null;
   for (const t of pendingTimers.values()) window.clearTimeout(t);
   pendingTimers.clear();
+  pendingContent.clear();
 }
 
 async function collectFiles(
@@ -254,13 +255,48 @@ async function writeToDisk(path: string, content: string): Promise<void> {
  */
 export function syncWrite(path: string, content: string): void {
   if (rootHandle === null) return;
+  pendingContent.set(path, content);
   const prev = pendingTimers.get(path);
   if (prev !== undefined) window.clearTimeout(prev);
   pendingTimers.set(
     path,
     window.setTimeout(() => {
       pendingTimers.delete(path);
-      writeChain = writeChain.then(() => writeToDisk(path, content));
+      const c = pendingContent.get(path);
+      pendingContent.delete(path);
+      if (c !== undefined) {
+        writeChain = writeChain.then(() => writeToDisk(path, c));
+      }
     }, DEBOUNCE_MS),
   );
+}
+
+/** Content of writes whose debounce timer has not fired yet, so a flush
+ *  can run them without waiting. */
+const pendingContent = new Map<string, string>();
+
+/**
+ * Run every debounced write NOW. Wired to the page's blur / hidden /
+ * pagehide edges: the moment the user switches to a terminal, Chrome
+ * throttles (or outright freezes) this tab's timers, so a write still
+ * inside its 300ms window could land on disk MINUTES later. In the study
+ * that meant `./study.sh check` read a stale tree right after the agent
+ * finished editing. Leaving is the exact moment the disk copy must be
+ * current, so the debounce yields to it.
+ */
+export function flushPendingWrites(): void {
+  for (const t of pendingTimers.values()) window.clearTimeout(t);
+  pendingTimers.clear();
+  for (const [path, c] of pendingContent) {
+    writeChain = writeChain.then(() => writeToDisk(path, c));
+  }
+  pendingContent.clear();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("blur", flushPendingWrites);
+  window.addEventListener("pagehide", flushPendingWrites);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPendingWrites();
+  });
 }
