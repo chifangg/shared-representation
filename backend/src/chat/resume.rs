@@ -19,7 +19,7 @@ pub(super) async fn resume_claude_command(
     prompt: String,
     model: String,
     session_id: String,
-    extra: ClaudeExtraArgs,
+    mut extra: ClaudeExtraArgs,
     state: AppState,
 ) -> Result<(), String> {
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -42,17 +42,19 @@ pub(super) async fn resume_claude_command(
     let mut cmd = Command::new(&claude_path);
     // Diagram-only key must not leak into the chat CLI (subscription auth).
     cmd.env_remove("ANTHROPIC_API_KEY");
+    // Prompt via stdin, system prompt via file — see execute.rs: keeps
+    // the command line under the 32,767-char Windows cap.
     let mut args: Vec<String> = vec![
         "--resume".into(),
         claude_session_id.clone(),
         "-p".into(),
-        prompt.clone(),
         "--model".into(),
         model.clone(),
         "--output-format".into(),
         "stream-json".into(),
         "--verbose".into(),
     ];
+    super::execute::push_system_prompt_file(&mut args, &mut extra, &session_id);
     if resolve_skip_permissions(&extra) {
         args.push("--dangerously-skip-permissions".into());
     }
@@ -85,12 +87,13 @@ pub(super) async fn resume_claude_command(
     cmd.current_dir(&effective_cwd);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
-    // See execute.rs: inherited stdin makes the CLI stall 3s and warn.
-    cmd.stdin(std::process::Stdio::null());
+    // See execute.rs: piped stdin carries the prompt, closed right away.
+    cmd.stdin(std::process::Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn Claude: {}", e))?;
+    super::execute::feed_prompt_stdin(&mut child, prompt.clone());
 
     let stdout = child.stdout.take().ok_or("Failed to get stdout")?;
     let stdout_reader = BufReader::new(stdout);

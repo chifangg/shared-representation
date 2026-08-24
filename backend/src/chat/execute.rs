@@ -23,7 +23,7 @@ pub(super) async fn execute_claude_command(
     model: String,
     session_id: String,
     client_session_id: Option<String>,
-    extra: ClaudeExtraArgs,
+    mut extra: ClaudeExtraArgs,
     state: AppState,
 ) -> Result<(), String> {
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -65,15 +65,20 @@ pub(super) async fn execute_claude_command(
     // The chat CLI must run on the user's claude.ai subscription, so the
     // key must not leak into the child process.
     cmd.env_remove("ANTHROPIC_API_KEY");
+    // `-p` with NO inline prompt: the prompt goes in via stdin (see below)
+    // and the system prompt via a file, keeping the command line tiny.
+    // Windows caps a command line at 32,767 chars; with the prompt and the
+    // ~31KB project context in argv, a first message longer than ~600
+    // chars made CreateProcess refuse the spawn outright (os error 206).
     let mut args: Vec<String> = vec![
         "-p".into(),
-        prompt.clone(),
         "--model".into(),
         model.clone(),
         "--output-format".into(),
         "stream-json".into(),
         "--verbose".into(),
     ];
+    push_system_prompt_file(&mut args, &mut extra, &session_id);
     if resolve_skip_permissions(&extra) {
         args.push("--dangerously-skip-permissions".into());
     }
@@ -113,11 +118,11 @@ pub(super) async fn execute_claude_command(
     cmd.current_dir(&effective_cwd);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
-    // Null stdin, not inherited. The prompt goes in via argv, so the CLI has
-    // nothing to read here; inheriting the backend's stdin made it wait 3s
-    // for input that never comes and then warn about it on every single
-    // turn. Closing it says "there is no stdin" up front.
-    cmd.stdin(std::process::Stdio::null());
+    // Piped stdin carries the prompt (written + closed right after spawn),
+    // so its length never counts against the Windows command-line cap.
+    // Closing it immediately also avoids the CLI's "no stdin data in 3s"
+    // warning that an inherited-but-silent stdin used to trigger.
+    cmd.stdin(std::process::Stdio::piped());
 
     println!(
         "[TRACE] Command: {} {:?} (cwd: {})",
@@ -134,6 +139,7 @@ pub(super) async fn execute_claude_command(
         error
     })?;
     println!("[TRACE] Claude process spawned successfully");
+    feed_prompt_stdin(&mut child, prompt.clone());
 
     // Get stdout and stderr. stderr is drained on a side task so error output
     // surfaces to the UI rather than piling up in the pipe and deadlocking
@@ -233,4 +239,47 @@ pub(super) async fn execute_claude_command(
 
     println!("[TRACE] execute_claude_command completed successfully");
     Ok(())
+}
+
+/// Divert `--append-system-prompt` from argv to a file (the CLI's
+/// `--append-system-prompt-file`). The system prompt embeds the whole
+/// project file tree (~31KB on the study project), which alone nearly
+/// filled the 32,767-char Windows command-line budget. One deterministic
+/// file per session, overwritten every turn, so nothing accumulates.
+/// If the write fails the prompt falls back to argv, which is only a
+/// problem on Windows and only for very large projects.
+pub(super) fn push_system_prompt_file(
+    args: &mut Vec<String>,
+    extra: &mut ClaudeExtraArgs,
+    session_id: &str,
+) {
+    if let Some(sp) = extra.append_system_prompt.take() {
+        let path = std::env::temp_dir().join(format!("claude-ui-sysprompt-{session_id}.txt"));
+        match std::fs::write(&path, &sp) {
+            Ok(()) => {
+                args.push("--append-system-prompt-file".into());
+                args.push(path.to_string_lossy().into_owned());
+            }
+            Err(e) => {
+                println!("[TRACE] system prompt file write failed ({e}); using argv");
+                extra.append_system_prompt = Some(sp);
+            }
+        }
+    }
+}
+
+/// Write the user prompt into the child's stdin on a side task and close
+/// it (EOF tells `-p` mode the prompt is complete). Fire-and-forget: if
+/// the child died instantly the write just fails and the exit-status path
+/// reports the real error.
+pub(super) fn feed_prompt_stdin(child: &mut tokio::process::Child, prompt: String) {
+    if let Some(mut stdin) = child.stdin.take() {
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            if let Err(e) = stdin.write_all(prompt.as_bytes()).await {
+                println!("[TRACE] failed to write prompt to stdin: {e}");
+            }
+            let _ = stdin.shutdown().await;
+        });
+    }
 }
