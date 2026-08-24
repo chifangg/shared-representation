@@ -80,6 +80,35 @@ if [ "${1:-}" = "--check" ]; then
     echo "python3: MISSING (needed on session day; install per INSTALL.md)"
     ok=0
   fi
+  # Pre-warm the backend's test sandbox: build its virtualenv and install
+  # the test dependencies now, during install, so the FIRST in-session
+  # test run costs seconds instead of minutes (venv creation plus pip
+  # downloads are the expensive part, and on Windows they were slow
+  # enough that people switched away and froze the tab mid-run). The
+  # backend (run_tests.rs) reuses this exact venv; keep the path, the
+  # python binary choice, and the package set in sync with it.
+  # Best-effort: a failure here never fails the check, the sandbox just
+  # builds itself on first use as before.
+  SANDBOX="$HOME/.claude-ui-app/test-sandbox"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) PYBIN="python"; VENVPY="$SANDBOX/venv/Scripts/python.exe" ;;
+    *)                    PYBIN="python3"; VENVPY="$SANDBOX/venv/bin/python" ;;
+  esac
+  if command -v "$PYBIN" >/dev/null 2>&1; then
+    if [ ! -x "$VENVPY" ]; then
+      echo "test sandbox: preparing (one-time, may take a minute)..."
+      mkdir -p "$SANDBOX"
+      "$PYBIN" -m venv "$SANDBOX/venv" >/dev/null 2>&1 || true
+    fi
+    if [ -x "$VENVPY" ]; then
+      "$VENVPY" -m pip install -q pytest pyyaml >/dev/null 2>&1 || true
+      echo "test sandbox: ok"
+    else
+      echo "test sandbox: skipped (will build itself on first use)"
+    fi
+  else
+    echo "test sandbox: skipped (will build itself on first use)"
+  fi
   if [ "$ok" = 1 ]; then
     echo "SETUP-OK $(git rev-parse --short HEAD)"
     echo

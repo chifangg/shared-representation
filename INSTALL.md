@@ -16,9 +16,15 @@ session day.
   macOS; on Windows install from python.org. The study's task project
   needs it on session day.
 - **bun**: `curl -fsSL https://bun.sh/install | bash`
-- **Rust toolchain**: `curl https://sh.rustup.rs -sSf | sh` then
-  follow its prompts. On Windows this pulls Visual Studio Build
-  Tools, which is a large download and may need administrator rights.
+- **Rust toolchain**:
+  - macOS / Linux: `curl https://sh.rustup.rs -sSf | sh` then follow
+    its prompts.
+  - Windows: download and run **rustup-init.exe** from
+    [rustup.rs](https://rustup.rs). Do NOT use the `curl | sh` line in
+    Git Bash: it sets up a toolchain whose compilers are not installed,
+    and the build fails halfway with a `dlltool.exe` error. The
+    installer pulls Visual Studio Build Tools, which is a large
+    download and may need administrator rights.
 - **Claude Code CLI**: `curl -fsSL https://claude.ai/install.sh | bash`
   (on Windows, in PowerShell: `irm https://claude.ai/install.ps1 | iex`).
   Then run `claude` once. It will ask you to select a login method
@@ -90,12 +96,18 @@ frontend build: ok
 backend build: ok
 claude cli: ok
 python3: ok
+test sandbox: ok
 SETUP-OK 6efe94e
 ```
 
 Copy that whole report, every line from `commit:` through `SETUP-OK`,
 and paste it into the confirmation form we sent you. If any line says
 MISSING, run the command that line names, then check again.
+
+One extra line for Windows only: run `where claude` and include its
+FIRST line in the form as well. We expect it to end with `claude.exe`;
+if it ends with `claude.cmd`, everything still works, but note it in
+the form so we know.
 
 ## On session day
 
