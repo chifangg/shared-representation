@@ -20,6 +20,40 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# rustup installs cargo into ~/.cargo/bin, but that directory does not
+# always make it onto PATH: the Windows installer skips the User PATH
+# when it cannot write it, and a Git Bash window inherits whatever the
+# environment had when it opened. Without this, a perfectly good install
+# dies at the `cargo run` on the last line with "cargo: not found".
+if ! command -v cargo >/dev/null 2>&1; then
+  cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+  if [ -x "$cargo_bin/cargo" ] || [ -x "$cargo_bin/cargo.exe" ]; then
+    PATH="$cargo_bin:$PATH"
+    export PATH
+  fi
+fi
+
+# Same story one layer down. The windows-gnu Rust toolchain links by
+# shelling out to x86_64-w64-mingw32-gcc, and when none is on PATH rustc
+# quietly falls back to the cut-down copy inside its own sysroot. That
+# copy ships no libktmw32.a, which the `which` crate needs (via winsafe),
+# so the link dies with "cannot find -lktmw32" even though every tool is
+# installed. Put a real MinGW-w64 back in front of the fallback.
+if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+  for mingw_bin in \
+    "$HOME/AppData/Local/winlibs/mingw64/bin" \
+    "/c/msys64/mingw64/bin" \
+    "/c/mingw64/bin" \
+    "/mingw64/bin"
+  do
+    if [ -x "$mingw_bin/x86_64-w64-mingw32-gcc.exe" ]; then
+      PATH="$mingw_bin:$PATH"
+      export PATH
+      break
+    fi
+  done
+fi
+
 # Everything the frontend bundle is built from. If any of these is newer
 # than dist/index.html, the bundle on disk does not match the checkout.
 frontend_sources() {
@@ -61,6 +95,26 @@ if [ "${1:-}" = "--check" ]; then
   else
     echo "bun: MISSING (needed to build the frontend, see INSTALL.md)"
     ok=0
+  fi
+  # Checked separately from the backend build: target/debug can hold a
+  # binary from an earlier install while cargo itself has fallen off
+  # PATH, and `cargo run` on the last line needs cargo either way.
+  if command -v cargo >/dev/null 2>&1; then
+    echo "cargo: ok"
+  else
+    echo "cargo: MISSING (install Rust, see INSTALL.md)"
+    ok=0
+  fi
+  # Only the windows-gnu toolchain links through MinGW. An MSVC or a
+  # unix toolchain needs none of this, so ask rustc which one is active
+  # rather than reporting a missing linker at everyone.
+  if rustc -vV 2>/dev/null | grep -q 'host: .*windows-gnu'; then
+    if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+      echo "mingw linker: ok"
+    else
+      echo "mingw linker: MISSING (install MinGW-w64, see INSTALL.md)"
+      ok=0
+    fi
   fi
   if [ -x backend/target/debug/claude-ui-app ]; then
     echo "backend build: ok"
