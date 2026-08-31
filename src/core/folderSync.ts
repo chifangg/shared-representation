@@ -58,6 +58,7 @@ type FSDirHandle = {
     name: string,
     opts?: { create?: boolean },
   ): Promise<FSFileHandle>;
+  removeEntry(name: string, opts?: { recursive?: boolean }): Promise<void>;
 };
 
 let rootHandle: FSDirHandle | null = null;
@@ -274,6 +275,43 @@ export function syncWrite(path: string, content: string): void {
 /** Content of writes whose debounce timer has not fired yet, so a flush
  *  can run them without waiting. */
 const pendingContent = new Map<string, string>();
+
+/**
+ * Remove one file from the connected folder. Same fire-and-forget
+ * contract as `syncWrite`, serialized on the same chain so a delete
+ * can never interleave with a write to the same path. Any write still
+ * in its debounce window is cancelled first: the file is going away,
+ * so flushing it would just resurrect it on disk.
+ */
+export function syncDelete(path: string): void {
+  if (rootHandle === null) return;
+  const t = pendingTimers.get(path);
+  if (t !== undefined) window.clearTimeout(t);
+  pendingTimers.delete(path);
+  pendingContent.delete(path);
+  const root = rootHandle;
+  writeChain = writeChain.then(async () => {
+    try {
+      const parts = path.split("/").filter(Boolean);
+      // Same prefix handling as writeToDisk: project paths carry the
+      // root folder name as their first segment; the handle IS that root.
+      if (parts[0] === root.name) parts.shift();
+      if (parts.length === 0) return;
+      let dir = root;
+      for (const seg of parts.slice(0, -1)) {
+        dir = await dir.getDirectoryHandle(seg);
+      }
+      await dir.removeEntry(parts[parts.length - 1]);
+    } catch (e) {
+      logEvent(
+        "sync-delete-failed",
+        { path, error: String(e).slice(0, 120) },
+        "system",
+      );
+      console.warn("folder sync delete failed:", path, e);
+    }
+  });
+}
 
 /**
  * Run every debounced write NOW. Wired to the page's blur / hidden /

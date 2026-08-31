@@ -198,6 +198,29 @@ fn build_tool_registry() -> core::tools::ToolRegistry {
     );
 
     b.client_tool(
+        "delete_project_file",
+        "Delete one file from the uploaded project, everywhere at once \
+         (the project, its open tabs, and the user's synced folder on \
+         disk). Use this when a task requires that a file or module no \
+         longer exist: writing empty or raising content is NOT deletion \
+         and does not satisfy tests that assert the module is gone. \
+         Deletion cannot be undone, so delete only what the task \
+         explicitly requires, and never delete test files.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Exact project path of the file to \
+                        delete, as listed in <project_tree>."
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+    );
+
+    b.client_tool(
         "run_project_tests",
         "Run the project's Python test suite (pytest) against the CURRENT \
          state of the uploaded project, in an isolated sandbox. This is \

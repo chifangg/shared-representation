@@ -29,6 +29,7 @@ import {
   isFolderSyncSupported,
   pickAndReadFolder,
   readFolderDelta,
+  syncDelete,
   syncWrite,
 } from "@/core/folderSync";
 import { shouldIgnorePath } from "@/core/projectIgnore";
@@ -80,6 +81,10 @@ type ProjectContextValue = {
   closeFile: (path: string) => void;
   /** Replace a file's text content (used by the editable Code panel). */
   updateFileContent: (path: string, content: string) => void;
+  /** Remove a file from the project, and from disk when folder sync is
+   *  connected. Claude's `delete_project_file` tool: some tasks require
+   *  a module to no longer exist, which no write can express. */
+  deleteFile: (path: string) => void;
   /** The user's stated primary goal for this project, verbatim. Used
    *  for prompt context + suggestion generation. */
   goal: string | null;
@@ -232,6 +237,21 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     syncWrite(path, content);
   }, []);
 
+  const deleteFile = useCallback((path: string) => {
+    setFiles((prev) => prev.filter((f) => f.path !== path));
+    // Close its tab if open; hand focus to the neighbor, same as the
+    // disk-refresh prune above.
+    setOpenPaths((prev) => {
+      if (!prev.includes(path)) return prev;
+      const next = prev.filter((p) => p !== path);
+      setActivePath((cur) =>
+        cur === path ? (next[next.length - 1] ?? null) : cur,
+      );
+      return next;
+    });
+    syncDelete(path);
+  }, []);
+
   const toggleHighlight = useCallback(() => {
     logEvent("highlight-toggle");
     setHighlightEnabled((v) => !v);
@@ -347,6 +367,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setActive,
       closeFile,
       updateFileContent,
+      deleteFile,
       goal,
       setGoal,
       chatTheme,
@@ -376,6 +397,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setActive,
       closeFile,
       updateFileContent,
+      deleteFile,
       goal,
       setGoal,
       chatTheme,
@@ -928,6 +950,7 @@ export function buildChatSystemPrompt(
     "  • `search_project_files(pattern)` — regex search across every file; returns path:line matches. Use it to LOCATE definitions and usages before deciding which files to read.",
     "  • `edit_project_file(path, old_string, new_string, replace_all?)` — replace one substring with another in place. PREFERRED for small edits — much faster than rewriting the whole file.",
     "  • `write_project_file(path, content)` — overwrite a file (or create a new one) with the given full body. Use only for new files or when changing most of a file.",
+    "  • `delete_project_file(path)` — remove a file entirely (from the project AND the user's disk). When a task says a module must no longer exist, THIS is how: emptying the file or making it raise is not deletion.",
     "  • `run_project_tests(selector?)` — execute the project's pytest suite in an isolated sandbox and return the output. This is your verification loop.",
     "",
     "Rules:",

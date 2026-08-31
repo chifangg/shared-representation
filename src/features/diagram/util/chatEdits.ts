@@ -42,7 +42,13 @@ export function isUserPrompt(m: ClaudeMessage): boolean {
  * bubbles. Compare on the trailing segment so both spellings match, and so a
  * rename of the MCP server cannot break this again.
  */
-const EDIT_TOOLS = new Set(["edit_project_file", "write_project_file"]);
+const EDIT_TOOLS = new Set([
+  "edit_project_file",
+  "write_project_file",
+  // A deletion changes what a block's files ARE, so it counts as an
+  // edit for the regen / glow / tracker pipeline like any write.
+  "delete_project_file",
+]);
 function isEditTool(name: string | undefined): boolean {
   if (!name) return false;
   const bare = bareToolName(name);
@@ -57,6 +63,7 @@ function isEditTool(name: string | undefined): boolean {
 const FILE_TOOLS = new Set([
   "edit_project_file",
   "write_project_file",
+  "delete_project_file",
   "read_project_file",
 ]);
 function isFileTool(name: string | undefined): boolean {

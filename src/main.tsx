@@ -11,6 +11,7 @@ import { ReadProjectFileResultCard } from "@/core/tools/builtins/ReadProjectFile
 import { WriteProjectFile } from "@/core/tools/builtins/WriteProjectFile";
 import { WriteProjectFileResultCard } from "@/core/tools/builtins/WriteProjectFileResultCard";
 import { EditProjectFile } from "@/core/tools/builtins/EditProjectFile";
+import { DeleteProjectFile } from "@/core/tools/builtins/DeleteProjectFile";
 import { RunProjectTests } from "@/core/tools/builtins/RunProjectTests";
 import { SearchProjectFiles } from "@/core/tools/builtins/SearchProjectFiles";
 import {
@@ -31,6 +32,10 @@ registerClientTool("write_project_file", WriteProjectFile);
 registerToolResult("write_project_file", WriteProjectFileResultCard);
 registerClientTool("edit_project_file", EditProjectFile);
 registerToolResult("edit_project_file", WriteProjectFileResultCard);
+// Real deletion (memory + tabs + synced disk). Without it, tasks whose
+// suite asserts a module is GONE forced agents into fake-deletion
+// workarounds or a dead stop.
+registerClientTool("delete_project_file", DeleteProjectFile);
 
 // Verify-and-locate tools: `run_project_tests` posts the in-memory
 // project to the backend's isolated pytest sandbox (agents with no
